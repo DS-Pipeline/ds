@@ -1,0 +1,32 @@
+--- ds load: полная (колоночная) загрузка -- два клиента, email+phone ---
+loaded 4 transaction(s)
+--- ds load: diff-формат (JSON-массив) -- меняем только email клиента 1 ---
+loaded 1 transaction(s)
+--- ds get: email клиента 1 обновлён, phone/клиент 2 не тронуты ---
+{
+  "meta": {
+    "name": "CRM",
+    "key": "customer_id",
+    "as_of": 1704153600.0,
+    "generated_at": 0,
+    "gen_max_cnt": 5,
+    "include_archive": false,
+    "rows": 2,
+    "labels": [
+      "email",
+      "phone"
+    ]
+  },
+  "data": [
+    {
+      "customer_id": "1",
+      "email": "a2@x.com",
+      "phone": "+1-000"
+    },
+    {
+      "customer_id": "2",
+      "email": "b@x.com",
+      "phone": "+1-111"
+    }
+  ]
+}

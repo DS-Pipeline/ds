@@ -1,0 +1,7 @@
+cnt | act | dt | src | lb | id | val
+------------------------------------
+1 | PATCH | 1704067200.0 | CRM | email | 1 | a@x.com
+2 | PATCH | 1704067200.0 | CRM | phone | 1 | +1-000
+3 | PATCH | 1704067200.0 | CRM | email | 2 | b@x.com
+4 | PATCH | 1704067200.0 | CRM | phone | 2 | +1-111
+5 | POST | 1704153600.0 | CRM | email | 1 | a2@x.com
