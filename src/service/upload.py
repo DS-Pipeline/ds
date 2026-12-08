@@ -52,17 +52,10 @@ def _is_valid_for_type(raw: object, type_: str) -> bool:
     return True  # "text" (or a label with no declared type) -- no constraint
 
 
-def validate_known_schema(
-    storage: StoragePort, data: dict, cfg: SourceConfig,
-) -> Union[Ok[None], _Err]:
-    """`ds upload`'s stricter gate on top of validate_table(): every column
-    (besides key_label) must already be known for this source -- either
-    already loaded before (present in the DB's lbs pool for it) or declared
-    in source.json's labels[] -- and every non-null value must parse under
-    its declared type. A label known only from the DB (never declared in
-    source.json) has no type on record and defaults to "text" -- no
-    constraint. Reports the first problem found; the caller loads nothing at
-    all if this returns Err (see src/cli/commands.py::_upload)."""
+def _known_types(storage: StoragePort, cfg: SourceConfig) -> Union[Ok[Dict[str, str]], Err[StorageError]]:
+    """labels already known for this source (loaded before, or declared in
+    source.json) -> declared type ("text" if only known from the DB, which
+    doesn't persist type). Shared by both the full and diff validation paths."""
     known_types: Dict[str, str] = {}
 
     srcs_r = storage.src_list()
@@ -74,10 +67,48 @@ def validate_known_schema(
         if isinstance(lbs_r, Err):
             return lbs_r
         for lb in lbs_r.value:
-            known_types[lb.name] = "text"  # ds doesn't persist type in the DB
+            known_types[lb.name] = "text"
 
     for name, label_cfg in cfg.labels.items():
         known_types[name] = label_cfg.type  # source.json's declared type wins
+
+    return Ok(known_types)
+
+
+def validate_known_schema(
+    storage: StoragePort, data: Union[dict, list], cfg: SourceConfig,
+) -> Union[Ok[None], _Err]:
+    """`ds upload`'s stricter gate on top of validate_table()/validate_diff(): every
+    label used (besides key_label) must already be known for this source -- either
+    already loaded before (present in the DB's lbs pool for it) or declared
+    in source.json's labels[] -- and every non-null value must parse under
+    its declared type. A label known only from the DB (never declared in
+    source.json) has no type on record and defaults to "text" -- no
+    constraint. Reports the first problem found; the caller loads nothing at
+    all if this returns Err (see src/cli/commands.py::_upload). Dispatches on
+    the same dict/list shape `load()` auto-detects."""
+    types_r = _known_types(storage, cfg)
+    if isinstance(types_r, Err):
+        return types_r
+    known_types = types_r.value
+
+    if isinstance(data, list):
+        for i, rec in enumerate(data):
+            lb = rec.get("lb")
+            if lb not in known_types:
+                return Err(ValidationError(
+                    field="lb",
+                    message=f"record {i}: unknown label {lb!r} -- not previously loaded "
+                            f"for '{cfg.name}' and not declared in its source.json",
+                ))
+            type_ = known_types[lb]
+            raw = rec.get("val")
+            if not _is_valid_for_type(raw, type_):
+                return Err(ValidationError(
+                    field="val",
+                    message=f"record {i}: value {raw!r} does not parse as declared type {type_!r}",
+                ))
+        return Ok(None)
 
     for col, values in data.items():
         if col == cfg.key_label:

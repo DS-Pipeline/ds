@@ -295,3 +295,96 @@ def test_load_file_invalid_json(db, tmp_path):
     f.write_text("not valid json {{", encoding="utf-8")
     result = svc_load.load_file(db, f, _cfg(), _TS)
     assert isinstance(result, Err)
+
+
+# --- diff format: sparse per-cell JSON list, auto-detected by shape ----------
+
+def test_load_dispatches_dict_to_full_format(db):
+    data = {"customer_id": ["1"], "email": ["a@b.com"]}
+    result = svc_load.load(db, data, _cfg(), _TS)
+    assert isinstance(result, Ok)
+    assert result.value == 1
+
+
+def test_load_diff_one_record(db):
+    data = [{"id": "1", "lb": "email", "val": "a@b.com"}]
+    result = svc_load.load(db, data, _cfg(), _TS)
+    assert isinstance(result, Ok)
+    assert result.value == 1
+    txn = db.txn_query().value[0]
+    assert db.lb_get(txn.lb).value.name == "email"
+    assert db.id_lookup("1").value == txn.id
+
+
+def test_load_diff_multiple_records_different_cells(db):
+    data = [
+        {"id": "1", "lb": "email", "val": "a@b.com"},
+        {"id": "2", "lb": "phone", "val": "+1"},
+    ]
+    result = svc_load.load(db, data, _cfg(), _TS)
+    assert isinstance(result, Ok)
+    assert result.value == 2
+
+
+def test_load_diff_null_value_is_delete(db):
+    data = [{"id": "1", "lb": "email", "val": None}]
+    svc_load.load(db, data, _cfg(), _TS)
+    txn = db.txn_query().value[0]
+    assert txn.act == db.act_intern(Act.DELETE).value
+    assert txn.val == ValId(0)
+
+
+def test_load_diff_first_write_is_patch_then_post(db):
+    svc_load.load(db, [{"id": "1", "lb": "email", "val": "a@b.com"}], _cfg(), _TS)
+    svc_load.load(db, [{"id": "1", "lb": "email", "val": "b@b.com"}], _cfg(), _TS + 1)
+
+    txns = sorted(db.txn_query().value, key=lambda t: t.cnt)
+    assert txns[0].act == db.act_intern(Act.PATCH).value
+    assert txns[1].act == db.act_intern(Act.POST).value
+
+
+def test_load_diff_leaves_cells_outside_the_list_untouched(db):
+    """The whole point of the sparse format: a cell not named in the diff list
+    gets no new transaction at all, unlike the full format's row/column overhead
+    (see README's documented limitation for export_diff.py)."""
+    svc_load.load(db, {"customer_id": ["1"], "email": ["a@b.com"], "phone": ["+1"]}, _cfg(), _TS)
+    before = sorted(db.txn_query().value, key=lambda t: t.cnt)
+    phone_cnt_before = next(t.cnt for t in before if db.lb_get(t.lb).value.name == "phone")
+
+    # only "email" changes -- "phone" must not be re-written with a fresh dt
+    svc_load.load(db, [{"id": "1", "lb": "email", "val": "b@b.com"}], _cfg(), _TS + 100)
+
+    after = db.txn_query().value
+    phone_txns = [t for t in after if db.lb_get(t.lb).value.name == "phone"]
+    assert len(phone_txns) == 1
+    assert phone_txns[0].cnt == phone_cnt_before
+    assert phone_txns[0].dt == _TS  # untouched: still the original load's dt, not _TS + 100
+
+
+def test_load_diff_archive_flagged_label_goes_straight_to_archive(db):
+    cfg = _cfg_with_labels([LabelConfig(name="internal_note", archive=True)])
+    data = [{"id": "1", "lb": "internal_note", "val": "x"}]
+    svc_load.load(db, data, cfg, _TS)
+
+    assert db.txn_query().value == []
+    assert len(db.txn_query(include_archive=True).value) == 1
+
+
+def test_load_diff_validation_error_no_transactions(db):
+    data = [{"id": "1", "val": "a@b.com"}]  # missing "lb"
+    result = svc_load.load(db, data, _cfg(), _TS)
+    assert isinstance(result, Err)
+    assert isinstance(result.error, ValidationError)
+    assert db.txn_query().value == []
+
+
+def test_load_diff_same_id_repeated_across_labels_shares_intern(db):
+    data = [
+        {"id": "1", "lb": "email", "val": "a@b.com"},
+        {"id": "1", "lb": "phone", "val": "+1"},
+    ]
+    svc_load.load(db, data, _cfg(), _TS)
+    id1 = db.id_lookup("1").value
+    txns = db.txn_query().value
+    assert all(t.id == id1 for t in txns)
+    assert len(txns) == 2

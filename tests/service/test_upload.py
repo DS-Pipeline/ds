@@ -119,3 +119,48 @@ def test_label_known_only_from_db_has_no_type_constraint(db):
     data = {"customer_id": ["2"], "revenue": ["definitely not a number"]}
     r = svc_upload.validate_known_schema(db, data, _cfg())  # not declared in source.json
     assert isinstance(r, Ok)
+
+
+# --- diff format: same schema gate, sparse list shape ------------------------
+
+def test_diff_rejects_unknown_label_on_a_never_loaded_source(db):
+    data = [{"id": "1", "lb": "email", "val": "a@e.com"}]
+    r = svc_upload.validate_known_schema(db, data, _cfg())
+    assert isinstance(r, Err)
+    assert r.error.field == "lb"
+
+
+def test_diff_accepts_label_already_known_from_a_previous_load(db):
+    svc_load.load(db, {"customer_id": ["1"], "email": ["a@e.com"]}, _cfg(), _T1)
+    data = [{"id": "2", "lb": "email", "val": "b@e.com"}]
+    r = svc_upload.validate_known_schema(db, data, _cfg())
+    assert isinstance(r, Ok)
+
+
+def test_diff_accepts_label_declared_in_source_json_even_on_a_brand_new_source(db):
+    cfg = _cfg({"email": LabelConfig(name="email")})
+    data = [{"id": "1", "lb": "email", "val": "a@e.com"}]
+    r = svc_upload.validate_known_schema(db, data, cfg)
+    assert isinstance(r, Ok)
+
+
+def test_diff_number_type_rejects_unparseable_value(db):
+    cfg = _cfg({"revenue": LabelConfig(name="revenue", type="number")})
+    data = [{"id": "1", "lb": "revenue", "val": "not-a-number"}]
+    r = svc_upload.validate_known_schema(db, data, cfg)
+    assert isinstance(r, Err)
+    assert r.error.field == "val"
+
+
+def test_diff_number_type_accepts_valid_values(db):
+    cfg = _cfg({"revenue": LabelConfig(name="revenue", type="number")})
+    data = [{"id": "1", "lb": "revenue", "val": "100"}, {"id": "2", "lb": "revenue", "val": "-3.5"}]
+    r = svc_upload.validate_known_schema(db, data, cfg)
+    assert isinstance(r, Ok)
+
+
+def test_diff_null_value_is_always_valid_regardless_of_type(db):
+    cfg = _cfg({"revenue": LabelConfig(name="revenue", type="number")})
+    data = [{"id": "1", "lb": "revenue", "val": None}]
+    r = svc_upload.validate_known_schema(db, data, cfg)
+    assert isinstance(r, Ok)
